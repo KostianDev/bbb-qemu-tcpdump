@@ -1,0 +1,165 @@
+    1  clear
+    2  exit
+    3  clear
+    4  sudo apt update
+    5  sudo apt install -y git vim tree curl wget ccache make gcc g++ libncurses5-dev   libssl-dev bc bison flex byacc autoconf automake libtool kmod cpio xz-utils   file python3 qemu-system-arm tmux locales
+    6  sudo locale-gen en_US.UTF-8
+    7  ccache -M 5G
+    8  mkdir -p ~/repos
+    9  cat /etc/os-release | head -2; nproc; free -h; df -h ~
+   10  cd /tmp
+   11  wget https://developer.arm.com/-/media/Files/downloads/gnu-a/8.3-2019.03/binrel/gcc-arm-8.3-2019.03-x86_64-arm-eabi.tar.xz
+   12  wget https://developer.arm.com/-/media/Files/downloads/gnu-a/8.3-2019.03/binrel/gcc-arm-8.3-2019.03-x86_64-arm-linux-gnueabihf.tar.xz
+   13  sudo tar xJf gcc-arm-8.3-2019.03-x86_64-arm-eabi.tar.xz -C /opt/
+   14  sudo tar xJf gcc-arm-8.3-2019.03-x86_64-arm-linux-gnueabihf.tar.xz -C /opt/
+   15  cat > ~/env-eabi.sh <<'EOF'
+export ARCH=arm
+export PATH=/opt/gcc-arm-8.3-2019.03-x86_64-arm-eabi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export CROSS_COMPILE='ccache arm-eabi-'
+EOF
+
+   16  cat > ~/env-linux.sh <<'EOF'
+export ARCH=arm
+export PATH=/opt/gcc-arm-8.3-2019.03-x86_64-arm-linux-gnueabihf/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export CROSS_COMPILE='ccache arm-linux-gnueabihf-'
+EOF
+
+   17  clear
+   18  cd ~
+   19  ls /opt
+   20  source ~/env-eabi.sh;  arm-eabi-gcc --version | head -1
+   21  source ~/env-linux.sh; arm-linux-gnueabihf-gcc --version | head -1
+   22  git
+   23  clear
+   24  source ~/env-eabi.sh
+   25  cd ~/repos
+   26  git clone https://source.denx.de/u-boot/u-boot.git
+   27  cd u-boot
+   28  git tag | grep -v rc | tail -5
+   29  git tag | grep -v rc
+   30  git checkout v2019.07
+   31  curl https://patchwork.ozlabs.org/series/130450/mbox/ | git am
+   32  ls configs | grep am335x
+   33  make am335x_boneblack_defconfig
+   34  time make -j$(nproc)
+   35  ls -l MLO u-boot.img
+   36  clear
+   37  source ~/env-eabi.sh
+   38  cd ~/repos
+   39  git clone --depth 1 -b linux-4.19.y https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git
+   40  cd linux-stable
+   41  git log -1 --oneline
+   42  mkdir fragments
+   43  cat > fragments/bbb.cfg <<'EOF'
+# Use multi_v7_defconfig as a base for merge_config.sh
+
+# --- USB ---
+
+CONFIG_USB_ANNOUNCE_NEW_DEVICES=y
+CONFIG_USB_EHCI_ROOT_HUB_TT=y
+CONFIG_AM335X_PHY_USB=y
+CONFIG_USB_MUSB_TUSB6010=y
+CONFIG_USB_MUSB_OMAP2PLUS=y
+CONFIG_USB_MUSB_HDRC=y
+CONFIG_USB_MUSB_DSPS=y
+CONFIG_USB_MUSB_AM35X=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_NOP_USB_XCEIV=y
+CONFIG_USB_HID=y
+CONFIG_USB_HIDDEV=y
+CONFIG_USB_SERIAL=y
+CONFIG_USB_SERIAL_PL2303=y
+CONFIG_USB_SERIAL_GENERIC=y
+CONFIG_USB_SERIAL_SIMPLE=y
+CONFIG_USB_SERIAL_FTDI_SIO=y
+CONFIG_USB_ULPI=y
+CONFIG_USB_ULPI_BUS=y
+# --- Networking ---
+
+CONFIG_BRIDGE=y
+# --- Device Tree Overlays ---
+
+CONFIG_OF_OVERLAY=y
+EOF
+
+   44  ./scripts/kconfig/merge_config.sh arch/arm/configs/multi_v7_defconfig fragments/bbb.cfg
+   45  time make -j$(nproc) zImage modules am335x-boneblack.dtb
+   46  ls -l arch/arm/boot/zImage arch/arm/boot/dts/am335x-boneblack.dtb
+   47  file arch/arm/boot/zImage
+   48  clear
+   49  source ~/env-linux.sh
+   50  cd ~/repos
+   51  git clone https://git.busybox.net/busybox
+   52  cd busybox
+   53  git branch -a | grep stable | sort -V | tail -1
+   54  git branch -a | grep stable | sort -V | tail -10
+   55  git checkout 1_31_stable
+   56  make defconfig
+   57  time make -j$(nproc)
+   58  make install
+   59  mkdir -p _install/{boot,dev,etc/init.d,lib,proc,root,sys/kernel/debug,tmp}
+   60  cat > _install/etc/init.d/rcS <<'EOF'
+#!/bin/sh
+
+mount -t sysfs none /sys
+mount -t proc none /proc
+mount -t debugfs none /sys/kernel/debug
+echo /sbin/mdev > /proc/sys/kernel/hotplug
+mdev -s
+EOF
+
+   61  chmod +x _install/etc/init.d/rcS
+   62  ln -s bin/busybox _install/init
+   63  cp ~/repos/linux-stable/arch/arm/boot/zImage _install/boot/
+   64  cp ~/repos/linux-stable/arch/arm/boot/dts/am335x-boneblack.dtb _install/boot/
+   65  cp ~/repos/linux-stable/System.map _install/boot/
+   66  cp ~/repos/linux-stable/.config _install/boot/config
+   67  ( source ~/env-eabi.sh; cd ~/repos/linux-stable; make modules_install INSTALL_MOD_PATH=~/repos/busybox/_install )
+   68  source ~/env-linux.sh
+   69  cd ~/repos/busybox
+   70  ${CROSS_COMPILE}readelf -d _install/bin/busybox | grep NEEDED
+   71  cp -a $(${CROSS_COMPILE}gcc -print-sysroot)/lib/*.so* _install/lib/
+   72  echo '$MODALIAS=.* root:root 660 @modprobe "$MODALIAS"' > _install/etc/mdev.conf
+   73  echo 'root:x:0:' > _install/etc/group
+   74  echo 'root:x:0:0:root:/root:/bin/sh' > _install/etc/passwd
+   75  echo 'root::10933:0:99999:7:::' > _install/etc/shadow
+   76  echo "nameserver 8.8.8.8" > _install/etc/resolv.conf
+   77  tree -L 1 _install; ls _install/boot _install/lib/modules; cat _install/etc/init.d/rcS; du -sh _install
+   78  cd ~/repos/busybox/_install
+   79  find . | cpio -o -H newc | gzip > ../rootfs.cpio.gz
+   80  cd ..
+   81  ls -lh rootfs.cpio.gz
+   82  qemu-system-arm -kernel _install/boot/zImage -initrd rootfs.cpio.gz -machine virt -nographic -m 512 --append "root=/dev/ram0 rw console=ttyAMA0,115200 mem=512M"
+   83  history > ~/history.txt
+   84  cd ~
+   85  ls
+   86  source ~/env-linux.sh
+   87  clear
+   88  cd ~/repos
+   89  git clone https://github.com/the-tcpdump-group/libpcap.git
+   90  cd libpcap
+   91  git checkout libpcap-1.8.1
+   92  ./configure --host=arm-linux-gnueabihf --with-pcap=linux
+   93  make -j$(nproc)
+   94  ls -l libpcap.a
+   95  clear
+   96  cd ~/repos
+   97  git clone https://github.com/the-tcpdump-group/tcpdump.git
+   98  cd tcpdump
+   99  git checkout tcpdump-4.9.2
+  100  export PREFIX=~/repos/busybox/_install/usr
+  101  ./configure --host=arm-linux-gnueabihf --prefix=$PREFIX
+  102  make -j$(nproc)
+  103  file tcpdump
+  104  arm-linux-gnueabihf-readelf -d tcpdump | grep NEEDED
+  105  make install
+  106  ls -l ~/repos/busybox/_install/usr/sbin/tcpdump
+  107  clear
+  108  cd ~/repos/busybox/_install && find . | cpio -o -H newc | gzip > ../rootfs.cpio.gz && cd ..
+  109  ls -lh rootfs.cpio.gz
+  110* qemu-system-arm -kernel _install/boot/zImage -initrd rootfs.cpio.gz   -machine virt -nographic -m 512
+  111  qemu-system-arm -kernel _install/boot/zImage -initrd rootfs.cpio.gz -machine virt -nographic -m 512 --append "root=/dev/ram0 rw console=ttyAMA0,115200 mem=512M"
+  112  cd ~
+  113  ls
+  114  rm history.txt 
+  115  history > ~/history.txt
